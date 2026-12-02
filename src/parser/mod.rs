@@ -212,9 +212,16 @@ mod tests {
     }
 }
 
+/// An analog channel: its configuration and its scaled sample values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalogChannel {
+    /// Channel definition from the `.cfg` file.
     pub config: AnalogConfig,
+    /// Scaled values (`raw * multiplier + adder`), one per sample.
+    ///
+    /// Samples the recorder marked as missing are `f64::NAN`: `0x8000` in Binary16,
+    /// `0x80000000` in Binary32, an empty field in ASCII, or `99999` in ASCII files of
+    /// the 1991/1999 revisions. Check with `f64::is_nan` before using a value.
     pub data: Vec<f64>,
 }
 
@@ -223,7 +230,17 @@ impl AnalogChannel {
         self.data.push(value);
     }
 
+    /// Applies `raw * multiplier + adder`; a missing raw sample becomes `f64::NAN`.
+    fn scale(&self, raw: Option<f64>) -> f64 {
+        match raw {
+            Some(raw) => raw * self.config.multiplier + self.config.offset_adder,
+            None => f64::NAN,
+        }
+    }
+
     /// Returns the raw processed value as stored in the channel data (applying multiplier and adder).
+    ///
+    /// A sample marked missing in the data file is returned as `Some(f64::NAN)`.
     pub fn value(&self, index: usize) -> Option<f64> {
         self.data.get(index).copied()
     }

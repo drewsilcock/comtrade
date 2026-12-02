@@ -84,7 +84,7 @@ All of the above must pass cleanly before a change is considered complete.
 | Parse `.cfg` (other encodings, e.g. latin1) | ⚠️ Not tested |
 | Parse ASCII `.dat` files | ✅ Done |
 | Parse Binary16 `.dat` files | ✅ Done |
-| Parse Binary32 `.dat` files | ✅ Done (not tested) |
+| Parse Binary32 `.dat` files | ✅ Done |
 | Parse Float32 `.dat` files | ✅ Done |
 | Load `.cff` combined format | ✅ Done |
 | Analog value retrieval (adders & multipliers) | ✅ Done |

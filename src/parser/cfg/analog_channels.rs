@@ -66,25 +66,22 @@ impl AnalogConfig {
             .read_value()
             .map_err(|e| e.add_context("Analog Channel: Max Value"))?;
 
-        let primary_factor;
-        let secondary_factor;
-        let scaling_mode;
-
-        if *revision == FormatRevision::Revision1991 {
-            primary_factor = 1.0;
-            secondary_factor = 1.0;
-            scaling_mode = AnalogScalingMode::Primary;
-        } else {
-            primary_factor = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Analog Channel: Primary Factor"))?;
-            secondary_factor = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Analog Channel: Secondary Factor"))?;
-            scaling_mode = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Analog Channel: Scaling Mode"))?;
-        }
+        let (primary_factor, secondary_factor, scaling_mode) =
+            if *revision == FormatRevision::Revision1991 {
+                (1.0, 1.0, AnalogScalingMode::Primary)
+            } else {
+                (
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Analog Channel: Primary Factor"))?,
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Analog Channel: Secondary Factor"))?,
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Analog Channel: Scaling Mode"))?,
+                )
+            };
 
         Ok(Self {
             index,

@@ -12,8 +12,7 @@ impl ComtradeParser {
         }
 
         if !self.is_timestamp_critical {
-            let sampling_rate = self.sampling_rate_for_sample(sample_number)?;
-            return ParseResult::Ok((sample_number - 1) as f64 / sampling_rate);
+            return self.time_from_sampling_rates(sample_number);
         }
 
         match timestamp {
@@ -28,7 +27,15 @@ impl ComtradeParser {
         }
     }
 
-    fn sampling_rate_for_sample(&self, sample_number: u32) -> ParseResult<f64> {
+    /// Time of `sample_number` (1-based) relative to the first sample, from the
+    /// sampling rate sections in the configuration.
+    ///
+    /// Sample 1 is at `t = 0` and every following sample `k` comes one period of
+    /// *its own* section after sample `k - 1`, i.e. `t(n) = sum_{k=2..=n} 1 / rate(k)`.
+    /// The sum is taken per section (count of samples / rate), so there is no
+    /// per-sample accumulation drift. Samples beyond the last `endsamp` keep using
+    /// the last section's rate.
+    fn time_from_sampling_rates(&self, sample_number: u32) -> ParseResult<f64> {
         let sampling_rates: &Vec<SamplingRate> =
             self.builder.sampling_rates.as_ref().ok_or_else(|| {
                 ParseError::new(
@@ -37,24 +44,43 @@ impl ComtradeParser {
                 )
             })?;
 
-        let maybe_rate = sampling_rates
-            .iter()
-            .find(|r| sample_number <= r.end_sample_number);
-
-        match maybe_rate {
-            Some(rate) => Ok(rate.rate_hz),
-            None => {
-                // If the sample number exceeds the maximum defined sampling rate's end_sample_number,
-                // fall back to the last known rate if available.
-                match sampling_rates.last() {
-                    Some(rate) => Ok(rate.rate_hz),
-                    None => Err(ParseError::new(format!(
-                        "could not determine sampling rate for sample number {}",
-                        sample_number
-                    ))),
-                }
-            }
+        if sampling_rates.is_empty() {
+            return Err(ParseError::new(format!(
+                "could not determine sampling rate for sample number {}",
+                sample_number
+            )));
         }
+
+        let n = u64::from(sample_number);
+        let last_idx = sampling_rates.len() - 1;
+        let mut elapsed = 0.0_f64;
+        let mut prev_end: u64 = 0;
+
+        for (idx, rate) in sampling_rates.iter().enumerate() {
+            let section_end = if idx == last_idx {
+                n.max(u64::from(rate.end_sample_number))
+            } else {
+                u64::from(rate.end_sample_number)
+            };
+            // Samples of this section that lie in 2..=n.
+            let lo = (prev_end + 1).max(2);
+            let hi = section_end.min(n);
+            if hi >= lo {
+                if rate.rate_hz <= 0.0 {
+                    return Err(ParseError::new(format!(
+                        "sampling rate {} Hz is not usable for sample number {}",
+                        rate.rate_hz, sample_number
+                    )));
+                }
+                elapsed += (hi - lo + 1) as f64 / rate.rate_hz;
+            }
+            if section_end >= n {
+                break;
+            }
+            prev_end = prev_end.max(section_end);
+        }
+
+        Ok(elapsed)
     }
 }
 

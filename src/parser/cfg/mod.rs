@@ -53,8 +53,11 @@ impl ComtradeParser {
         self.builder
             .declared_total_channels(declared_total_channels);
 
-        let mut analog_channels: Vec<AnalogConfig> = Vec::with_capacity(self.num_analog_channels);
-        let mut status_channels: Vec<StatusConfig> = Vec::with_capacity(self.num_status_channels);
+        // Channel counts come straight from the file, so they are not used to pre-allocate:
+        // a corrupt count would otherwise abort the process. A count larger than the file
+        // simply runs into `UnexpectedEndOfCfgFile` below.
+        let mut analog_channels: Vec<AnalogConfig> = Vec::new();
+        let mut status_channels: Vec<StatusConfig> = Vec::new();
 
         for _ in 0..num_analog_channels {
             let line = lines.next().ok_or_else(early_end_err)?;
@@ -95,14 +98,23 @@ impl ComtradeParser {
 
         let line = lines.next().ok_or_else(early_end_err)?;
         let mut line = split_cfg_line(line);
-        let num_sampling_rates = line.read_value()?;
+        let num_sampling_rates: u32 = line
+            .read_value()
+            .map_err(|e| e.add_context("Sampling Rates: nrates"))?;
 
-        let mut sampling_rates: Vec<SamplingRate> = Vec::with_capacity(num_sampling_rates as usize);
+        let mut sampling_rates: Vec<SamplingRate> = Vec::new();
 
         for _ in 0..num_sampling_rates {
             let line = lines.next().ok_or_else(early_end_err)?;
             let line = split_cfg_line(line);
             let sampling_rate = SamplingRate::from_config_line(line)?;
+            if !sampling_rate.rate_hz.is_finite() || sampling_rate.rate_hz < 0.0 {
+                return Err(ComtradeError::InvalidValue {
+                    value: sampling_rate.rate_hz.to_string(),
+                    type_: "non-negative finite f64",
+                    field: "Sampling Rates: samp",
+                });
+            }
             sampling_rates.push(sampling_rate);
         }
 
@@ -123,7 +135,11 @@ impl ComtradeParser {
                 .unwrap_or(0) as usize;
         }
 
-        self.is_timestamp_critical = num_sampling_rates == 0;
+        // Timestamps in the data file are critical when there is no fixed sampling rate.
+        // Besides `nrates = 0`, many recorders write `nrates = 1` followed by `0,endsamp`;
+        // a zero rate must never be used as a divisor.
+        self.is_timestamp_critical =
+            num_sampling_rates == 0 || sampling_rates.iter().any(|r| r.rate_hz == 0.0);
         self.builder.sampling_rates(sampling_rates);
 
         let line = lines.next().ok_or_else(early_end_err)?.trim();

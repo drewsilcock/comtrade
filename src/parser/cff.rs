@@ -1,6 +1,6 @@
 use crate::parser::CFF_HEADER_REGEXP;
 use crate::{ComtradeParser, DataFormat, FileType, ParseError, ParseResult};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::str::FromStr;
 
 impl ComtradeParser {
@@ -62,10 +62,22 @@ impl ComtradeParser {
 
                 if current_file == Some(FileType::Dat) && data_format != Some(DataFormat::Ascii) {
                     if let Some(size) = data_size {
-                        let mut buf = vec![0u8; size];
-                        file.read_exact(&mut buf).map_err(|e| {
-                            ParseError::new(format!("I/O error reading binary data: {}", e))
-                        })?;
+                        // The size comes from the file and may be corrupt, so read at
+                        // most `size` bytes instead of allocating `size` up front.
+                        let mut buf = Vec::new();
+                        file.by_ref()
+                            .take(size as u64)
+                            .read_to_end(&mut buf)
+                            .map_err(|e| {
+                                ParseError::new(format!("I/O error reading binary data: {}", e))
+                            })?;
+                        if buf.len() != size {
+                            return Err(ParseError::new(format!(
+                                "binary data section in .cff declares {} bytes but only {} are present",
+                                size,
+                                buf.len()
+                            )));
+                        }
                         self.binary_dat_contents = buf;
                         current_file = None; // Reset to avoid appending remaining newlines
                     } else {

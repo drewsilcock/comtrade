@@ -24,27 +24,28 @@ impl StatusConfig {
             .read_value()
             .map_err(|e| e.add_context("Status Channel: Name"))?;
 
-        let phase;
-        let circuit_component_being_monitored;
-        let normal_status_value;
-
-        if *revision == FormatRevision::Revision1991 {
-            phase = String::new();
-            circuit_component_being_monitored = String::new();
-            normal_status_value = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Status Channel: Normal Value"))?;
-        } else {
-            phase = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Status Channel: Phase"))?;
-            circuit_component_being_monitored = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Status Channel: Component"))?;
-            normal_status_value = config_line
-                .read_value()
-                .map_err(|e| e.add_context("Status Channel: Normal Value"))?;
-        }
+        let (phase, circuit_component_being_monitored, normal_status_value): (String, String, u8) =
+            if *revision == FormatRevision::Revision1991 {
+                (
+                    String::new(),
+                    String::new(),
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Status Channel: Normal Value"))?,
+                )
+            } else {
+                (
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Status Channel: Phase"))?,
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Status Channel: Component"))?,
+                    config_line
+                        .read_value()
+                        .map_err(|e| e.add_context("Status Channel: Normal Value"))?,
+                )
+            };
 
         if normal_status_value != 0 && normal_status_value != 1 {
             return Err(ComtradeError::InvalidNormalStatus(status_index));
