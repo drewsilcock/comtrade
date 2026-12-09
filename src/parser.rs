@@ -1,4 +1,4 @@
-use std::io::{BufRead, Cursor};
+use std::io::{self, BufRead, Read};
 use std::str::FromStr;
 
 use byteorder::{LittleEndian, ReadBytesExt};
@@ -218,7 +218,6 @@ pub struct ComtradeParser<T: BufRead> {
 
     cfg_contents: String,
     ascii_dat_contents: String,
-    binary_dat_contents: Vec<u8>,
     hdr_contents: String,
     inf_contents: String,
 
@@ -250,7 +249,6 @@ impl<T: BufRead> ComtradeParser<T> {
 
             cfg_contents: String::new(),
             ascii_dat_contents: String::new(),
-            binary_dat_contents: vec![],
             hdr_contents: String::new(),
             inf_contents: String::new(),
 
@@ -285,7 +283,15 @@ impl<T: BufRead> ComtradeParser<T> {
         if self.cff_file.is_some() {
             self.load_cff()?;
             self.parse_cfg()?;
-            self.parse_dat()?;
+            match self.data_format {
+                Some(DataFormat::Ascii) => self.parse_dat_ascii()?,
+                Some(_) => {
+                    return Err(ParseError::new(
+                        "binary .dat sections in .cff files are unsupported".into(),
+                    ));
+                }
+                None => return Err(ParseError::new("Data format not specified.".into())),
+            }
         } else {
             if let Some(ref mut cfg_file) = self.cfg_file {
                 cfg_file
@@ -301,34 +307,23 @@ impl<T: BufRead> ComtradeParser<T> {
 
             self.parse_cfg()?;
 
-            if let Some(ref mut dat_file) = self.dat_file {
-                match self.data_format {
-                    Some(DataFormat::Ascii) => {
-                        dat_file
-                            .read_to_string(&mut self.ascii_dat_contents)
-                            .map_err(|_| {
-                                ParseError::new("unable to read specified .dat file".into())
-                            })?;
-                    }
-                    None => {
-                        return Err(ParseError::new("unknown data format for data file.".into()));
-                    }
-                    // Other binary format.
-                    _ => {
-                        dat_file
-                            .read_to_end(&mut self.binary_dat_contents)
-                            .map_err(|_| {
-                                ParseError::new("unable to read specified .dat file".into())
-                            })?;
-                    }
+            let mut dat_file = self.dat_file.take().ok_or_else(|| {
+                ParseError::new("you must specify either .cff or .dat file".to_string())
+            })?;
+            match self.data_format {
+                Some(DataFormat::Ascii) => {
+                    dat_file
+                        .read_to_string(&mut self.ascii_dat_contents)
+                        .map_err(|_| {
+                            ParseError::new("unable to read specified .dat file".into())
+                        })?;
+                    self.parse_dat_ascii()?;
                 }
-            } else {
-                return Err(ParseError::new(
-                    "you must specify either .cff or .dat file".to_string(),
-                ));
+                None => {
+                    return Err(ParseError::new("unknown data format for data file.".into()));
+                }
+                _ => self.parse_dat_binary(&mut dat_file)?,
             }
-
-            self.parse_dat()?;
 
             if let Some(ref mut hdr_file) = self.hdr_file {
                 hdr_file
@@ -942,14 +937,6 @@ impl<T: BufRead> ComtradeParser<T> {
         Ok(())
     }
 
-    fn parse_dat(&mut self) -> ParseResult<()> {
-        match self.data_format {
-            Some(DataFormat::Ascii) => self.parse_dat_ascii(),
-            Some(_) => self.parse_dat_binary(),
-            None => Err(ParseError::new("Data format not specified.".into())),
-        }
-    }
-
     fn parse_dat_ascii(&mut self) -> ParseResult<()> {
         // One column for index, one for timestamp.
         let expected_num_cols = (self.num_status_channels + self.num_analog_channels + 2) as usize;
@@ -1036,24 +1023,28 @@ impl<T: BufRead> ComtradeParser<T> {
         Ok(())
     }
 
-    fn parse_dat_binary(&mut self) -> ParseResult<()> {
-        // Status channels are binary (0 or 1) and combined into 16-bit bitfields.
-        // Each 16-bit bitfield is referred to as a status "group".
-        let num_status_groups = (self.num_status_channels as f32 / 16.0).ceil() as u8;
-
-        let mut cursor = Cursor::new(&self.binary_dat_contents);
-
+    fn parse_dat_binary<R: Read>(&mut self, reader: &mut R) -> ParseResult<()> {
+        // The raw DAT bytes are consumed as needed; decoded channel data is retained.
+        // Each 16-bit status word contains up to 16 channels, least significant first.
         let mut sample_numbers: Vec<u32> = Vec::with_capacity(self.total_num_samples as usize);
         let mut timestamps: Vec<f64> = Vec::with_capacity(self.total_num_samples as usize);
+        let read_analog: fn(&mut R) -> io::Result<f64> = match self.data_format {
+            Some(DataFormat::Binary16) => |r| r.read_i16::<LittleEndian>().map(f64::from),
+            Some(DataFormat::Binary32) => |r| r.read_i32::<LittleEndian>().map(f64::from),
+            Some(DataFormat::Float32) => |r| r.read_f32::<LittleEndian>().map(f64::from),
+            _ => return Err(ParseError::new("invalid binary .dat format".into())),
+        };
 
-        let mut i = 0;
-        loop {
-            if i >= self.total_num_samples {
-                break;
-            }
-
-            let sample_number = cursor.read_u32::<LittleEndian>().unwrap();
-            let timestamp = cursor.read_u32::<LittleEndian>().unwrap();
+        for i in 0..self.total_num_samples {
+            let read_error = |err: io::Error| {
+                ParseError::new(format!(
+                    "[DAT] unable to read binary scan {}: {}",
+                    i + 1,
+                    err
+                ))
+            };
+            let sample_number = reader.read_u32::<LittleEndian>().map_err(read_error)?;
+            let timestamp = reader.read_u32::<LittleEndian>().map_err(read_error)?;
 
             sample_numbers.push(sample_number);
             timestamps.push(self.real_time(
@@ -1065,54 +1056,17 @@ impl<T: BufRead> ComtradeParser<T> {
                 },
             )?);
 
-            let analog_values = (0..self.num_analog_channels)
-                .map(|channel_idx| {
-                    let value = match self.data_format {
-                        Some(DataFormat::Binary16) => {
-                            cursor.read_i16::<LittleEndian>().unwrap() as f64
-                        }
-                        Some(DataFormat::Binary32) => {
-                            cursor.read_i32::<LittleEndian>().unwrap() as f64
-                        }
-                        Some(DataFormat::Float32) => {
-                            cursor.read_f32::<LittleEndian>().unwrap() as f64
-                        }
-                        _ => panic!(
-                            "tried to parse binary data for non-binary or invalid data format"
-                        ), // TODO: Turn into proper parse result.
-                    };
-
-                    let adder = self.analog_channels[channel_idx as usize].offset_adder;
-                    let multiplier = self.analog_channels[channel_idx as usize].multiplier;
-                    value * multiplier + adder
-                })
-                .collect::<Vec<f64>>();
-
-            for (i, v) in analog_values.into_iter().enumerate() {
-                self.analog_channels[i].push_datum(v);
+            for channel in &mut self.analog_channels {
+                let value = read_analog(reader).map_err(read_error)?;
+                channel.push_datum(value * channel.multiplier + channel.offset_adder);
             }
 
-            let status_values = (0..num_status_groups)
-                .map(|_| cursor.read_u16::<LittleEndian>().unwrap())
-                .flat_map(|group| {
-                    (0..16)
-                        .map(|bit_idx| {
-                            // Least significant bit is first status channel.
-                            let bit_mask = 0b01 << bit_idx;
-                            let val = (group & bit_mask) >> bit_idx;
-                            val as u8
-                        })
-                        .collect::<Vec<u8>>()
-                })
-                // Groups are padded out with zeros - we want to ignore the padded values.
-                .take(self.num_status_channels as usize)
-                .collect::<Vec<u8>>();
-
-            for (i, v) in status_values.into_iter().enumerate() {
-                self.status_channels[i].push_datum(v);
+            for channels in self.status_channels.chunks_mut(16) {
+                let word = reader.read_u16::<LittleEndian>().map_err(read_error)?;
+                for (bit, channel) in channels.iter_mut().enumerate() {
+                    channel.push_datum(((word >> bit) & 1) as u8);
+                }
             }
-
-            i += 1;
         }
 
         self.builder.sample_numbers(sample_numbers);
